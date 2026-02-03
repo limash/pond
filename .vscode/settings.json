@@ -1,0 +1,9 @@
+{
+    "julia.debuggerDefaultCompiled": [
+        "ALL_MODULES_EXCEPT_MAIN",   
+        "-FjordSim.",   
+        "-Oceananigans.",
+        "-ClimaOcean.",
+    ],
+    "julia.lint.call": false,
+}
