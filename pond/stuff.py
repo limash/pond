@@ -70,30 +70,33 @@ def plot_profile(h, y_index):
     plt.show()
 
 
-def calculate_bbox(lat, lon, meters):
-    """Calculate lat/lon boundaries of a square centered at a point.
+def calculate_bbox(lat, lon, rows, rows_meters, cols, cols_meters):
+    """Calculate lat/lon boundaries and grids of a rectangle centered at a point.
 
     Parameters:
     lat (float): Center latitude in degrees
     lon (float): Center longitude in degrees
-    meters (float): Side length of the square in meters
+    rows (int): Number of rows in the grid
+    rows_meters (float): Height of the rectangle in meters
+    cols (int): Number of columns in the grid
+    cols_meters (float): Width of the rectangle in meters
 
     Returns:
-    tuple: (lat_min, lat_max, lon_min, lon_max)
+    tuple: (lats, lons) where lats and lons are 2D numpy arrays of shape (rows, cols)
     """
-    # Earth's radius in meters (approximate)
     # Meters per degree of latitude (approximately constant)
     meters_per_degree_lat = 111320
 
     # Meters per degree of longitude (varies with latitude)
     meters_per_degree_lon = 111320 * np.cos(np.radians(lat))
 
-    # Half the side length
-    half_meters = meters / 2
+    # Half the dimensions
+    half_rows_meters = rows_meters / 2
+    half_cols_meters = cols_meters / 2
 
     # Calculate degree offsets
-    delta_lat = half_meters / meters_per_degree_lat
-    delta_lon = half_meters / meters_per_degree_lon
+    delta_lat = half_rows_meters / meters_per_degree_lat
+    delta_lon = half_cols_meters / meters_per_degree_lon
 
     # Calculate boundaries
     lat_min = lat - delta_lat
@@ -101,4 +104,11 @@ def calculate_bbox(lat, lon, meters):
     lon_min = lon - delta_lon
     lon_max = lon + delta_lon
 
-    return lat_min, lat_max, float(lon_min), float(lon_max)
+    # Create evenly spaced 1D arrays
+    lats_1d = np.linspace(lat_min, lat_max, rows)
+    lons_1d = np.linspace(lon_min, lon_max, cols)
+
+    # Create 2D grids
+    lons, lats = np.meshgrid(lons_1d, lats_1d)
+
+    return lats, lons
