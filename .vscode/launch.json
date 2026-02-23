@@ -12,14 +12,7 @@
             "console": "integratedTerminal"
         },
         {
-            "name": "Python: download norkyst",
-            "type": "debugpy",
-            "request": "launch",
-            "program": "${workspaceFolder}/preprocess/download_norkyst.py",
-            "console": "integratedTerminal"
-        },
-        {
-            "name": "Julia: Oslofjord simulation",
+            "name": "Julia: Pond simulation",
             "type": "julia",
             "request": "launch",
             "program": "${workspaceFolder}/simulation.jl",

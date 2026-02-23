@@ -105,10 +105,10 @@ def calculate_bbox(lat, lon, rows, rows_meters, cols, cols_meters):
     lon_max = lon + delta_lon
 
     # Create evenly spaced 1D arrays
-    lats_1d = np.linspace(lat_min, lat_max, rows)
-    lons_1d = np.linspace(lon_min, lon_max, cols)
+    lats = np.linspace(lat_min, lat_max, rows)
+    lons = np.linspace(lon_min, lon_max, cols)
 
     # Create 2D grids
-    lons, lats = np.meshgrid(lons_1d, lats_1d)
+    # lons, lats = np.meshgrid(lons_1d, lats_1d)
 
     return lats, lons

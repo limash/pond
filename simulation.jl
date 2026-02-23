@@ -8,8 +8,12 @@ using FjordSim.FDatasets
 using ArgParse
 using Dates: DateTime
 
-include("Oxydep.jl")
-using .OXYDEPModel
+using Printf
+using NCDatasets
+using Oceananigans.BoundaryConditions
+using Oceananigans.Utils
+using FjordSim.Utils: compute_faces
+import Oceananigans.ImmersedBoundaries: ImmersedBoundaryGrid
 
 const FT = Oceananigans.defaults.FloatType
 
@@ -22,24 +26,41 @@ function parse_commandline()
         "--grid_path"
         help = "Path to the bathymetry NetCDF file."
         arg_type = String
-        default = joinpath(homedir(), "FjordSim_data", "oslofjord", "bathymetry_105to232.nc")
+        default = joinpath(homedir(), "FjordSim_data", "pond", "bathymetry_pond_25to70to50.nc")
 
         "--forcing_path"
         help = "Path to the forcing NetCDF file."
         arg_type = String
-        default = joinpath(homedir(), "FjordSim_data", "oslofjord", "forcing_105to232.nc")
-
-        "--atmospheric_forcing_path"
-        help = "Path to the atmospheric forcing directory."
-        arg_type = String
-        default = joinpath(homedir(), "FjordSim_data", "JRA55")
+        default = joinpath(homedir(), "FjordSim_data", "pond", "forcing_pond_25to70to50.nc")
 
         "--results_path"
         help = "Directory where results are stored."
         arg_type = String
-        default = joinpath(homedir(), "FjordSim_results", "oslofjord")
+        default = joinpath(homedir(), "FjordSim_results", "pond")
     end
     return parse_args(s)
+end
+
+function ImmersedBoundaryGrid(filepath::String, arch, halo)
+    ds = NCDataset(filepath)
+    z_faces = ds["z_faces"][:]
+    # depths from an nc file are for grid centers
+    depth = ds["h"][:, :]
+    latitude = compute_faces(ds["lat"][:])
+    longitude = compute_faces(ds["lon"][:])
+
+    Nx, Ny = size(depth)
+    Nz = length(z_faces)
+    # Size should be for grid centers,
+    # but z, latitude and langitude should be for faces
+    underlying_grid =
+        # LatitudeLongitudeGrid(arch; size=(Nx, Ny, Nz - 1), halo=halo, z=z_faces, latitude, longitude)
+        RectilinearGrid(size=(Nx, Ny, Nz - 1), extent=(50, 70, 25), topology=(Bounded, Bounded, Bounded), halo=halo)
+    return underlying_grid
+    # bathymetry = Field{Center,Center,Nothing}(underlying_grid)
+    # set!(bathymetry, coalesce.(depth, 0.0))
+    # fill_halo_regions!(bathymetry)
+    # return ImmersedBoundaryGrid(underlying_grid, PartialCellBottom(bathymetry, minimum_fractional_cell_height=0.5); active_cells_map=true)
 end
 
 # ----------------------------------------------------------
@@ -50,111 +71,102 @@ function main()
     println("Running simulation with:")
     println("  grid_path = $(args["grid_path"])")
     println("  forcing_path = $(args["forcing_path"])")
-    println("  atmospheric_forcing_path = $(args["atmospheric_forcing_path"])")
     println("  results_path = $(args["results_path"])")
 
-    arch = GPU()
+    arch = CPU()
     grid = ImmersedBoundaryGrid(args["grid_path"], arch, (7, 7, 7))
-    buoyancy = SeawaterBuoyancy(FT, equation_of_state=TEOS10EquationOfState(FT))
+    buoyancy = nothing  # SeawaterBuoyancy(FT, equation_of_state=TEOS10EquationOfState(FT))
     closure = (
         TKEDissipationVerticalDiffusivity(minimum_tke=7e-6),
         Oceananigans.TurbulenceClosures.HorizontalScalarBiharmonicDiffusivity(ν=15, κ=10),
     )
+    # closure = ScalarDiffusivity(ν=1e-5)
     tracer_advection = (
         T=WENO(),
         S=WENO(),
-        C=WENO(),
         e=nothing,
         ϵ=nothing,
-        NUT=WENO(),
-        P=WENO(),
-        HET=WENO(),
-        POM=WENO(),
-        DOM=WENO(),
-        O₂=WENO(),
     )
-    momentum_advection = WENOVectorInvariant(FT)
-    tracers = (:T, :S, :e, :ϵ, :C, :NUT, :P, :HET, :POM, :DOM, :O₂)
-    # initial_conditions = (T = 5.0, S = 33.0, C = 0.0, NUT = 0.01, P = 0.01, HET = 0.01, O₂ = 200.0, DOM = 1.0)
-    dataset = DSResults(
-        "snapshots_ocean_1.nc",
-        joinpath(homedir(), "FjordSim_results", "oslofjord");
-        start_date_time = DateTime(2025, 1, 1),
-    )
+    momentum_advection = WENO()  # VectorInvariant(FT)
+    tracers = (:T, :S, :e, :ϵ)
     initial_conditions = (
-        T = Metadatum(:temperature; dataset, date = last_date(dataset, :temperature)),
-        S = Metadatum(:salinity; dataset, date = last_date(dataset, :salinity)),
-        C = Metadatum(:C; dataset, date = last_date(dataset, :C)),
-        NUT = Metadatum(:NUT; dataset, date = last_date(dataset, :NUT)),
-        P = Metadatum(:P; dataset, date = last_date(dataset, :P)),
-        HET = Metadatum(:HET; dataset, date = last_date(dataset, :HET)),
-        POM = Metadatum(:POM; dataset, date = last_date(dataset, :POM)),
-        DOM = Metadatum(:DOM; dataset, date = last_date(dataset, :DOM)),
-        O₂ = Metadatum(:O₂; dataset, date = last_date(dataset, :O₂)),
-        u = Metadatum(
-            :u_velocity;
-            dataset,
-            date = last_date(dataset, :u_velocity),
-        ),
-        v = Metadatum(
-            :v_velocity;
-            dataset,
-            date = last_date(dataset, :v_velocity),
-        ),
+        T = 20.0,
+        S = 33.0,
     )
-    free_surface = SplitExplicitFreeSurface(grid, cfl=0.7)
-    coriolis = HydrostaticSphericalCoriolis(FT)
-    forcing = forcing_from_file(;
-        grid=grid,
-        filepath=args["forcing_path"],
-        tracers=tracers,
-    )
-    tbbc = top_bottom_boundary_conditions(;
-        grid=grid,
-        bottom_drag_coefficient=0.003,
-    )
-    sobc = (v=(south=OpenBoundaryCondition(nothing),),)
-    boundary_conditions = map(x -> FieldBoundaryConditions(; x...), recursive_merge(tbbc, sobc))
-    biogeochemistry = OXYDEP(grid)
-    boundary_conditions = merge(boundary_conditions, bgh_oxydep_boundary_conditions(biogeochemistry, grid.Nz))
-    # atmosphere = JRA55PrescribedAtmosphere(arch, FT;
-    #     latitude=(58.98, 59.94),
-    #     longitude=(10.18, 11.03),
-    #     dir=args["atmospheric_forcing_path"],
+    # free_surface = SplitExplicitFreeSurface(grid, cfl=0.7)
+    coriolis = nothing
+    forcing = NamedTuple()
+    # forcing = forcing_from_file(;
+    #     grid=grid,
+    #     filepath=args["forcing_path"],
+    #     tracers=tracers,
     # )
-    atmosphere = NORA3PrescribedAtmosphere(arch)
-    downwelling_radiation = Radiation(arch, FT;
-        ocean_emissivity=0.96,
-        ocean_albedo=0.1
-    )
-    sea_ice = FreezingLimitedOceanTemperature()
+    # tbbc = top_bottom_boundary_conditions(;
+    #     grid=grid,
+    #     bottom_drag_coefficient=0.003,
+    # )
+    boundary_conditions = NamedTuple()  # map(x -> FieldBoundaryConditions(; x...), tbbc)
+    biogeochemistry = nothing
+    # atmosphere = nothing
+    # downwelling_radiation = Radiation(arch, FT;
+    #     ocean_emissivity=0.96,
+    #     ocean_albedo=0.1
+    # )
+    # sea_ice = FreezingLimitedOceanTemperature()
     results_dir = args["results_path"]
-    stop_time = 365days
+    stop_time = 30days
 
-    simulation = coupled_hydrostatic_simulation(
+    # simulation = coupled_hydrostatic_simulation(
+    #     grid,
+    #     buoyancy,
+    #     closure,
+    #     tracer_advection,
+    #     momentum_advection,
+    #     tracers,
+    #     initial_conditions,
+    #     free_surface,
+    #     coriolis,
+    #     forcing,
+    #     boundary_conditions,
+    #     atmosphere,
+    #     downwelling_radiation,
+    #     sea_ice,
+    #     biogeochemistry;
+    #     results_dir,
+    #     stop_time,
+    # )
+    isdir(results_dir) || mkpath(results_dir)
+
+    println("Start compiling HydrostaticFreeSurfaceModel")
+    ocean_model = HydrostaticFreeSurfaceModel(;
         grid,
         buoyancy,
         closure,
         tracer_advection,
         momentum_advection,
         tracers,
-        initial_conditions,
-        free_surface,
+        # free_surface,
         coriolis,
         forcing,
         boundary_conditions,
-        atmosphere,
-        downwelling_radiation,
-        sea_ice,
-        biogeochemistry;
-        results_dir,
-        stop_time,
+        biogeochemistry,
     )
+    println("Done compiling HydrostaticFreeSurfaceModel")
+    set!(ocean_model; initial_conditions...)
 
-    simulation.callbacks[:progress] = Callback(progress, TimeInterval(6hours))
+    Δt = 1second
+    ocean_sim = simulation = sim = Simulation(ocean_model; Δt, stop_time)
 
-    ocean_sim = simulation.model.ocean
-    ocean_model = ocean_sim.model
+    # Print a progress message
+    progress_message(sim) = @printf("Iteration: %04d, time: %s, Δt: %s, max(|w|) = %.1e ms⁻¹, wall time: %s\n",
+                                    iteration(sim), prettytime(sim), prettytime(sim.Δt),
+                                    maximum(abs, sim.model.velocities.w), prettytime(sim.run_wall_time))
+
+    add_callback!(simulation, progress_message, IterationInterval(1))
+    # simulation.callbacks[:progress] = Callback(progress, TimeInterval(1second))
+
+    # ocean_sim = simulation.model.ocean
+    # ocean_model = ocean_sim.model
 
     prefix = joinpath(results_dir, "snapshots_ocean")
     ocean_sim.output_writers[:ocean] = NetCDFWriter(
@@ -162,22 +174,15 @@ function main()
         (
             T=ocean_model.tracers.T,
             S=ocean_model.tracers.S,
-            NUT=ocean_model.tracers.NUT,
-            P=ocean_model.tracers.P,
-            HET=ocean_model.tracers.HET,
-            POM=ocean_model.tracers.POM,
-            DOM=ocean_model.tracers.DOM,
-            O₂=ocean_model.tracers.O₂,
-            C=ocean_model.tracers.C,
             u=ocean_model.velocities.u,
             v=ocean_model.velocities.v,
         );
         filename="$prefix",
-        schedule=TimeInterval(6hours),
+        schedule=TimeInterval(1second),
         overwrite_existing=true,
     )
 
-    conjure_time_step_wizard!(simulation; cfl=0.1, max_Δt=3minutes, max_change=1.01)
+    # conjure_time_step_wizard!(simulation; cfl=0.3, max_Δt=10seconds, max_change=1.01)
     run!(simulation)
 end
 
